@@ -7,14 +7,13 @@
  *
  * Memory impact: Reduces per-session memory from ~900MB to near-zero by sharing
  * a single ~68MB database connection across all sessions.
- *
- * Issue: https://github.com/czlonkowski/n8n-mcp/issues/XXX
  */
 
 import path from 'path';
 import { DatabaseAdapter, createDatabaseAdapter } from './database-adapter';
 import { NodeRepository } from './node-repository';
 import { migrateWorkflowVersionsInstanceId } from './migrations/add-workflow-versions-instance-id';
+import { migrateCustomSourceColumns } from './migrations/add-custom-source-columns';
 import { TemplateService } from '../templates/template-service';
 import { EnhancedConfigValidator } from '../services/enhanced-config-validator';
 import { logger } from '../utils/logger';
@@ -113,6 +112,8 @@ async function initializeSharedDatabase(dbPath: string): Promise<SharedDatabaseS
   // databases do not re-run schema.sql, so upgrade in place here, then trim
   // backups past the retention window.
   migrateWorkflowVersionsInstanceId(db);
+  // Fork: nodes.db files built by upstream lack the custom node columns.
+  migrateCustomSourceColumns(db);
 
   const repository = new NodeRepository(db);
   repository.pruneExpiredWorkflowVersions();

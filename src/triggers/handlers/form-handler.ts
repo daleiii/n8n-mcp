@@ -19,6 +19,8 @@ import {
   FormTriggerInput,
 } from '../types';
 import { BaseTriggerHandler } from './base-handler';
+import { describeSizeLimitError, getMaxResponseBytes } from '../../services/n8n-api-client';
+import { stripTrailingSlashes } from '../../utils/strip-trailing-slashes';
 
 /**
  * Zod schema for form input validation
@@ -252,7 +254,15 @@ export class FormHandler extends BaseTriggerHandler<FormTriggerInput> {
 
       // Form triggers use /form/<webhookId> endpoint
       const formPath = triggerInfo?.webhookPath || triggerInfo?.node?.parameters?.path || input.workflowId;
-      const formUrl = `${baseUrl.replace(/\/+$/, '')}/form/${formPath}`;
+      const formUrl = `${stripTrailingSlashes(baseUrl)}/form/${formPath}`;
+      if (!this.isUnderTriggerPrefix(formUrl, baseUrl, 'form')) {
+        return this.errorResponse(input, 'Invalid form path', startTime, {
+          details: {
+            formFields: formFieldDefs,
+            hint: generateFormUsageHint(formFieldDefs),
+          },
+        });
+      }
 
       // Merge formData and data (formData takes precedence)
       const inputFields = {
@@ -269,7 +279,9 @@ export class FormHandler extends BaseTriggerHandler<FormTriggerInput> {
 
       // SECURITY (GHSA-cmrh-wvq6-wm9r): pin transport to validated IP.
       const pinned = validation.address && validation.family
-        ? SSRFProtection.createPinnedAgents(validation.address, validation.family)
+        ? SSRFProtection.createPinnedAgents(
+            validation.addresses ?? [{ address: validation.address, family: validation.family }]
+          )
         : undefined;
 
       // Build multipart/form-data (required by n8n form triggers)
@@ -414,6 +426,9 @@ export class FormHandler extends BaseTriggerHandler<FormTriggerInput> {
         maxRedirects: 0,
         httpAgent: pinned?.httpAgent,
         httpsAgent: pinned?.httpsAgent,
+        // SECURITY (GHSA-xvxq-x6hr-xc2c): bound response size.
+        // No maxBodyLength: axios stalls on an empty multipart stream when it is set.
+        maxContentLength: getMaxResponseBytes(),
       };
 
       // Make the request
@@ -443,7 +458,17 @@ export class FormHandler extends BaseTriggerHandler<FormTriggerInput> {
 
       return result;
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+      let errorMessage = describeSizeLimitError(error)
+        ?? (error instanceof Error ? error.message : 'Unknown error');
+      if (!errorMessage) {
+        // An AggregateError from a multi-address connection failure
+        // (autoSelectFamily across the pinned set) has an empty message;
+        // summarize its members instead of reporting nothing.
+        const members = (error as any)?.errors ?? (error as any)?.cause?.errors;
+        errorMessage = (Array.isArray(members)
+          ? members.map((m: any) => m?.code || m?.message).filter(Boolean).join(', ')
+          : '') || 'Connection failed';
+      }
 
       // Try to extract execution ID from error if available
       const errorDetails = (error as any)?.response?.data;

@@ -4,6 +4,20 @@
 
 **CRITICAL FIRST STEP**: Check existing releases to avoid version conflicts!
 
+**n8n 3.x: the `n8n` package is no longer on npm.** n8n publishes only the node packages
+(`n8n-nodes-base`, `n8n-core`, `n8n-workflow`, `@n8n/n8n-nodes-langchain`) since 3.0; the
+runnable app is Docker-only and the `n8n` package's `latest` tag stayed on 2.x.
+- `update:n8n` resolves the version set from `@n8n/n8n-nodes-langchain@stable`, which pins the
+  other three exactly. Set `N8N_DIST_TAG=beta` (or another tag) to target a different line.
+- `check:settings-drift` reads the Public API spec from the `n8n` npm package when the release
+  exists there (2.x) and otherwise assembles it from the release tag `n8n@<version>` on GitHub
+  (`scripts/n8n-source-spec.ts`, needs `git`). The release is found by matching the installed
+  `n8n-nodes-base`/`n8n-workflow` against the package versions at each tag; it is usually one
+  patch above the nodes-base number (nodes-base 3.4.2 ships in n8n 3.4.3).
+- Nodes n8n removes are listed in `src/constants/removed-nodes.ts` with n8n's documented
+  replacement, so validation reports `NODE_REMOVED` instead of "Unknown node type". After a
+  rebuild, diff core `node_type`s against the previous DB and extend the table if n8n removed more.
+
 **IMPORTANT: Community nodes are preserved automatically!**
 - `npm run update:n8n` rebuilds the base node DB; the rebuild now skips rows where `is_community = 1`, so community nodes survive automatically (no manual backup/restore needed)
 - `npm run fetch:community` upserts by default (preserves READMEs + AI summaries) — run it to refresh/add community nodes, not to recover them
@@ -37,6 +51,14 @@ N8N_MCP_LLM_MODEL="your-model-name" \
 node dist/scripts/generate-community-docs.js --summary-only --skip-existing-summary --llm-concurrency=11
 # For vLLM with thinking models, the code auto-sends chat_template_kwargs: {enable_thinking: false}
 # Context length needed: 8K minimum (README truncated to 6000 chars, output max 2000 tokens)
+
+# 6b. Check the database size (GitHub rejects files over 100 MiB; the push fails with a bare
+# "pre-receive hook declined"). The rebuild already runs VACUUM, prints the size and throws at
+# 100 MiB, but fetch:community and the docs generators write rows after it, so check again:
+sqlite3 data/nodes.db 'VACUUM'
+ls -l data/nodes.db | awk '{ printf "%.1f MiB\n", $5 / 1048576 }'   # must be well under 100 (MiB, not MB)
+# Bulk columns (nodes.properties_schema, nodes.npm_readme, node_versions.properties_schema)
+# are stored gzip+base64 (#1067); `node dist/scripts/rebuild.js` rewrites any plain rows.
 
 # 7. Create feature branch
 git checkout -b update/n8n-X.X.X
@@ -104,6 +126,28 @@ gh release list | head -1
 **Problem**: CI takes 8+ minutes
 **Reason**: Integration tests need live n8n instance (slow)
 **Normal**: Unit tests (~2 min) + integration tests (~6 min) = ~8 min total
+
+**Problem**: `npm run update:n8n` stops at the database rebuild with `no such module: fts5`, after a warning that better-sqlite3 was compiled against a different Node.js version
+**Cause**: npm 11 skips the install scripts of packages not covered by `allowScripts`, so `npm install` does not recompile better-sqlite3 for the current Node.js and the rebuild falls back to sql.js, which has no FTS5
+**Solution**: `npm rebuild better-sqlite3`, then `npm run build && npm run rebuild && npm run validate`
+
+**Problem**: `npm run update:n8n` stops at the npm install step with `EBADPLATFORM` for a platform-specific package such as `@napi-rs/canvas-linux-arm64-musl`
+**Cause**: an n8n package lists a native binary for one platform as a regular dependency instead of an optional one (n8n-nodes-base 2.46 does this for the musl builds of `@napi-rs/canvas` and `@napi-rs/image`)
+**Solution**: map the package to `npm:empty-npm-package@1.0.0` in the `overrides` of `package.json`, then finish the update by hand: `npm install && npm rebuild better-sqlite3 && npm run check:settings-drift && npm run build && npm run rebuild && npm run validate`
+
+**Problem**: `npm run fetch:community` aborts (exit 134) with `Assertion failed: (env) != nullptr` in `RemoveEnvironmentCleanupHook`, while fetching or saving nodes
+**Cause**: better-sqlite3 11.10 crashes in a statement destructor during garbage collection under Node.js 24.21. Forcing sql.js does not help: the community fetch writes to FTS5-indexed tables, which sql.js lacks
+**Solution**: run the community fetch and the docs generators under Node.js 22, then recompile for the default Node.js. The fetch upserts, so re-running it after an abort is safe; check `sqlite3 data/nodes.db 'pragma integrity_check'` first
+```bash
+PATH=/opt/homebrew/opt/node@22/bin:$PATH npm rebuild better-sqlite3
+PATH=/opt/homebrew/opt/node@22/bin:$PATH node dist/scripts/fetch-community-nodes.js
+# generate-community-docs.js runs the same way
+npm rebuild better-sqlite3   # back to the default Node.js
+```
+
+**Problem**: `generate:docs:readme-only` exits with code 1
+**Reason**: Some packages have no README anywhere (the fetch reads the tarball when the registry metadata has none) or are no longer on npm
+**Normal**: A few failed fetches are expected; check the "With README" count instead of the exit code
 
 ## Quick One-Command Update
 

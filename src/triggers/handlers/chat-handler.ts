@@ -19,7 +19,9 @@ import {
   ChatTriggerInput,
 } from '../types';
 import { BaseTriggerHandler } from './base-handler';
+import { describeSizeLimitError, responseSizeLimits } from '../../services/n8n-api-client';
 import { buildTriggerUrl } from '../trigger-detector';
+import { stripTrailingSlashes } from '../../utils/strip-trailing-slashes';
 
 /**
  * Zod schema for chat input validation
@@ -79,7 +81,11 @@ export class ChatHandler extends BaseTriggerHandler<ChatTriggerInput> {
         chatUrl = buildTriggerUrl(baseUrl, triggerInfo, 'production');
       } else {
         // Default chat webhook path pattern
-        chatUrl = `${baseUrl.replace(/\/+$/, '')}/webhook/${input.workflowId}`;
+        chatUrl = `${stripTrailingSlashes(baseUrl)}/webhook/${input.workflowId}`;
+      }
+
+      if (!this.isUnderTriggerPrefix(chatUrl, baseUrl, 'webhook')) {
+        return this.errorResponse(input, 'Invalid webhook path', startTime);
       }
 
       // SSRF protection
@@ -91,7 +97,9 @@ export class ChatHandler extends BaseTriggerHandler<ChatTriggerInput> {
 
       // SECURITY (GHSA-cmrh-wvq6-wm9r): pin transport to validated IP.
       const pinned = validation.address && validation.family
-        ? SSRFProtection.createPinnedAgents(validation.address, validation.family)
+        ? SSRFProtection.createPinnedAgents(
+            validation.addresses ?? [{ address: validation.address, family: validation.family }]
+          )
         : undefined;
 
       // Generate or use provided session ID
@@ -121,6 +129,8 @@ export class ChatHandler extends BaseTriggerHandler<ChatTriggerInput> {
         maxRedirects: 0,
         httpAgent: pinned?.httpAgent,
         httpsAgent: pinned?.httpsAgent,
+        // SECURITY (GHSA-xvxq-x6hr-xc2c): bound response and request size.
+        ...responseSizeLimits(),
       };
 
       // Make the request (sync mode - no streaming)
@@ -139,7 +149,17 @@ export class ChatHandler extends BaseTriggerHandler<ChatTriggerInput> {
         },
       });
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+      let errorMessage = describeSizeLimitError(error)
+        ?? (error instanceof Error ? error.message : 'Unknown error');
+      if (!errorMessage) {
+        // An AggregateError from a multi-address connection failure
+        // (autoSelectFamily across the pinned set) has an empty message;
+        // summarize its members instead of reporting nothing.
+        const members = (error as any)?.errors ?? (error as any)?.cause?.errors;
+        errorMessage = (Array.isArray(members)
+          ? members.map((m: any) => m?.code || m?.message).filter(Boolean).join(', ')
+          : '') || 'Connection failed';
+      }
 
       // Try to extract execution ID from error if available
       const errorDetails = (error as any)?.response?.data;

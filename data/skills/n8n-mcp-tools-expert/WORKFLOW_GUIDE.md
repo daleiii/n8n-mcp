@@ -24,7 +24,8 @@ n8n_create_workflow({
   name: "Webhook to Slack",  // Required
   nodes: [...],              // Required: array of nodes
   connections: {...},        // Required: connections object
-  settings: {...}            // Optional: workflow settings
+  settings: {...},           // Optional: workflow settings
+  parentFolderId: "abc123"   // Optional: folder to create in (n8n 2.32+; omit = project root)
 })
 ```
 
@@ -72,6 +73,7 @@ n8n_create_workflow({
 - Workflows created **inactive** (activate with `activateWorkflow` operation)
 - Auto-sanitization runs on creation
 - Validate before creating for best results
+- `parentFolderId` places the workflow in a folder at creation (find or create folders with `n8n_manage_folders`). On n8n < 2.32 the whole create is rejected with a 400 naming the field — retry without it
 
 ---
 
@@ -83,7 +85,7 @@ n8n_create_workflow({
 
 **Common pattern**: 56s average between edits (iterative building!)
 
-### 19 Operation Types
+### 21 Operation Types
 
 **Node Operations** (7 types):
 1. `addNode` - Add new node
@@ -101,18 +103,20 @@ n8n_create_workflow({
 11. `cleanStaleConnections` - Auto-remove broken connections
 12. `replaceConnections` - Replace entire connections object
 
-**Metadata Operations** (4 types):
+**Metadata Operations** (5 types):
 13. `updateSettings` - Workflow settings
 14. `updateName` - Rename workflow
-15. `addTag` - Add tag
-16. `removeTag` - Remove tag
+15. `setNodeGroups` - Replace the canvas groups (n8n 2.28+; see below)
+16. `addTag` - Add tag
+17. `removeTag` - Remove tag
 
 **Activation Operations** (2 types):
-17. `activateWorkflow` - Activate workflow for automatic execution
-18. `deactivateWorkflow` - Deactivate workflow
+18. `activateWorkflow` - Activate workflow for automatic execution
+19. `deactivateWorkflow` - Deactivate workflow
 
-**Project Management Operations** (1 type):
-19. `transferWorkflow` - Transfer workflow to a different project (enterprise/cloud)
+**Project Management Operations** (2 types):
+20. `transferWorkflow` - Transfer workflow to a different project (enterprise/cloud)
+21. `moveToFolder` - Move workflow into a folder, or to the project root with `parentFolderId: null` (n8n 2.32+)
 
 ### Intent Parameter (IMPORTANT!)
 
@@ -362,6 +366,111 @@ n8n_update_partial_workflow({
 })
 ```
 
+### Canvas Groups (n8n 2.28+)
+
+A canvas group is a named frame drawn around a connected run of non-trigger nodes. Purely
+presentational — it changes nothing about execution — but **n8n validates groups on every write,
+including writes that have nothing to do with grouping.** That is the part worth understanding,
+because it used to make unrelated edits fail.
+
+**You do not have to manage groups to edit a grouped workflow.** n8n-mcp reconciles them with the
+graph you produce, once, at the end of a diff:
+
+- A grouped node you remove is pruned from its group; the group survives on its remaining members.
+- A group left with no members is dropped.
+- A group n8n refuses (its members are no longer a single connected run) is ungrouped so your edit
+  still lands. **Nodes and connections are never altered to save a group.**
+
+Every adjustment comes back in `details.warnings`. Read them — they are the only signal that a
+user's grouping changed as a side effect of your edit.
+
+**Authoring groups** with `setNodeGroups`. It replaces the whole list, like `replaceConnections`:
+
+```javascript
+n8n_update_partial_workflow({
+  id: "workflow-id",
+  intent: "Group the enrichment steps",
+  operations: [{
+    type: "setNodeGroups",
+    nodeGroups: [
+      { name: "Enrich lead", nodeNames: ["Fetch company", "Score lead"] },
+      { name: "Notify", nodeIds: ["a1b2c3d4"] }          // ids work too
+    ]
+  }]
+})
+```
+
+- Pass **every group you want to keep** — anything you omit is gone.
+- `nodeGroups: []` ungroups everything.
+- Give each group `nodeNames` **or** `nodeIds`, not both populated. The group `id` is generated
+  unless you supply one.
+- `description` is optional, max 155 characters, and only exists on n8n 2.32+. On older instances
+  it is dropped with a warning rather than failing the write.
+
+**Creating a workflow with groups.** `n8n_create_workflow` and `n8n_update_full_workflow` take the
+same field, in n8n's own shape — members are node **IDs**, because you are sending those nodes in
+the same payload:
+
+```javascript
+n8n_create_workflow({
+  name: "Lead pipeline",
+  nodes: [...],
+  connections: {...},
+  nodeGroups: [{ name: "Enrich lead", nodeIds: ["fetch-company", "score-lead"] }]
+})
+```
+
+On a full update the field follows the same rule as `settings`: **omit it to keep the stored groups**,
+pass `[]` to ungroup everything. An id that is not in `nodes[]` is an error, not something to repair
+quietly — you supplied both halves, so a mismatch is a bug in the request.
+
+**What n8n will reject.** Members must form a single connected run with one way in and one way out,
+and a trigger can never be inside a group. n8n decides this, not n8n-mcp — so its message is
+returned to you verbatim. A group *you* asked for in this request is never silently discarded: if
+n8n refuses it you get an error, not a quiet success.
+
+```
+Node group "Enrich lead" (…) must form a single connected subgraph with a single entry and exit.
+Node group "Enrich lead" (…) cannot contain trigger nodes: Manual Trigger.
+```
+
+When that happens, fix the selection — usually by including the node that sits between two members,
+or excluding the trigger — rather than retrying the same shape.
+
+**Older instances.** Canvas groups do not exist before n8n 2.28. Authoring them there saves the
+workflow without groups and warns; it does not fail.
+
+**Reading groups.** `n8n_get_workflow` returns `nodeGroups` in `full`, `details` and `structure`
+modes when the workflow has any. `mode: "active"` returns the *published* version's groups, which
+can differ from the draft's.
+
+### moveToFolder (Folder Placement, n8n 2.32+)
+
+Move the workflow into a folder as part of a diff:
+
+```javascript
+n8n_update_partial_workflow({
+  id: "workflow-id",
+  intent: "Move into the Production folder",
+  operations: [
+    {type: "moveToFolder", parentFolderId: "abc123"}  // or null = project root
+  ]
+})
+```
+
+n8n treats a workflow's folder as **write-only**: it can be set but never read back
+(no field in `n8n_get_workflow`, no folder filter on `n8n_list_workflows`). Verify a
+move indirectly — `n8n_manage_folders({action: "get", folderId: "abc123"})` reports the
+folder's recursive `totalWorkflows` — or visually in the n8n UI. Two consequences:
+
+- If a mixed update fails after the PUT persisted, the rollback restores the graph but
+  **cannot** restore the previous folder (it was never readable); the error says so.
+- Combined with `transferWorkflow` in one request, the folder move applies in the
+  *source* project before the transfer — move in a separate call after transferring.
+
+On n8n < 2.32 the operation fails with a 400 naming `parentFolderId` plus upgrade
+guidance. Find or create folders with `n8n_manage_folders` (see below).
+
 ### Cleanup & Recovery
 
 **cleanStaleConnections** - Remove broken connections:
@@ -436,115 +545,18 @@ const result = n8n_deploy_template({
 
 ---
 
-## n8n_generate_workflow (NATURAL LANGUAGE → WORKFLOW)
-
-**Speed**: Proposals ~2s, fresh generation 5–15s, deploy ~3s
-
-**Use when**: User describes the workflow in plain English and wants the system to draft (and optionally deploy) it.
-
-> ⚠️ **Hosted-only feature.** On self-hosted instances the tool returns `{hosted_only: true}` with a redirect message rather than a workflow. For self-hosted, use `n8n_deploy_template` (templates) or `n8n_create_workflow` (manual).
-
-### How It Works
-
-It's a **multi-step flow with a review checkpoint** — proposals/preview are returned first, deployment requires a second call. This avoids deploying low-quality drafts.
-
-### Path A: Proposals → Deploy (default, recommended)
-
-```javascript
-// Step 1: Generate proposals (NOT deployed, returns up to 5 candidates)
-n8n_generate_workflow({
-  description: "Slack daily standup reminder at 9am every weekday"
-})
-// → {
-//     status: "proposals",
-//     proposals: [
-//       {
-//         id: "uuid-1",
-//         name: "Daily Standup Reminder",
-//         description: "...",
-//         flow_summary: "Schedule trigger → Slack message",
-//         credentials_needed: ["slackApi"]
-//       },
-//       ...
-//     ]
-//   }
-
-// Step 2: Deploy the proposal you picked
-n8n_generate_workflow({
-  description: "Slack daily standup reminder at 9am every weekday",
-  deploy_id: "uuid-1"
-})
-// → { status: "deployed", workflow_id, workflow_name, workflow_url,
-//     node_count, node_summary }
-```
-
-### Path B: Skip Cache → Preview → Confirm
-
-Use when none of the proposals match what you want.
-
-```javascript
-// Step 1: Bypass proposals; get a fresh preview (NOT deployed)
-n8n_generate_workflow({
-  description: "Webhook receives JSON, transforms it, POSTs to a REST API",
-  skip_cache: true
-})
-// → { status: "preview", ... }
-
-// Step 2: Deploy the preview
-n8n_generate_workflow({
-  description: "Webhook receives JSON, transforms it, POSTs to a REST API",
-  confirm_deploy: true
-})
-// → { status: "deployed", ... }
-```
-
-### Writing a Good Description
-
-The quality of the generated workflow is bound by the clarity of the description. Always include:
-
-- **Trigger type**: `webhook`, `schedule` (with cadence — "every 15 min", "weekdays at 9am"), `manual`, `form`, `chat`
-- **Services involved**: name them explicitly (Slack, Gmail, HubSpot, Postgres, etc.) — generic terms ("a chat tool") yield generic results
-- **Logic / flow**: branches, transforms, aggregation, deduplication, retry behavior
-
-**Bad**: `"Send a notification when something happens"`
-
-**Good**: `"When a new row is added to the 'leads' Postgres table, enrich it with Clearbit, then post a summary to the #sales Slack channel. Skip rows where 'company' is empty."`
-
-### Parameters
-
-| Parameter | Type | Use |
-|-----------|------|-----|
-| `description` | string (required) | Natural-language description |
-| `deploy_id` | string | ID of a proposal from a prior call — deploys it |
-| `skip_cache` | boolean | Skip proposals; generate from scratch and return a preview |
-| `confirm_deploy` | boolean | Deploy the most recent preview from this session |
-
-### Common Pitfalls
-
-- **Hosted-only** — on self-hosted, no workflow is generated; fall back to `n8n_deploy_template` or `n8n_create_workflow`
-- **Proposals are NOT deployed** — until you call again with `deploy_id` or `confirm_deploy`, nothing exists in n8n
-- **Inactive on deploy** — generated workflows are created in **inactive** state; credentials must be configured in the n8n UI before activation
-- **Per-session state** — pending proposals/preview live in MCP-session state; reconnecting loses them, and you'll need to re-issue the description
-
-### Recommended Follow-Up
-
-Always validate after deploying:
-```javascript
-n8n_generate_workflow({description: "...", deploy_id: "uuid-1"})
-// → workflow_id: "abc"
-
-n8n_validate_workflow({id: "abc"})
-// → catches any node-version or connection issues the generator missed
-
-// If issues found, n8n_autofix_workflow can resolve common ones
-n8n_autofix_workflow({id: "abc", applyFixes: true})
-```
-
----
-
 ## n8n_workflow_versions (VERSION CONTROL)
 
-**Use when**: Managing workflow history, rollback, cleanup
+**Use when**: Managing workflow history, rollback, cleanup, comparing versions
+
+Two independent histories, selected with `source`:
+
+- `source: "local"` (default) — snapshots n8n-mcp takes before it changes a workflow. Any n8n version, no token; ids are numbers. Blind to edits made in the n8n UI. The only source with `delete` and `prune`.
+- `source: "native"` — n8n's own workflow history, the same list the UI shows. Needs `N8N_MCP_ACCESS_TOKEN` (n8n 2.34+; native `diff` needs 2.36) and the workflow's "Available in MCP" setting; ids are opaque strings; `list` is capped at 50 with `offset`; `delete`/`prune` return `MODE_NOT_SUPPORTED_FOR_SOURCE`; native `rollback` runs without local validation and says so in `validation`.
+
+Native modes are gated on the workflow's "Available in MCP" setting: when it is off the call answers `WORKFLOW_NOT_EXPOSED`, and re-running with `exposeToMcp: true` turns it on and retries once (`exposedToMcp: true` comes back in the response). That setting is visible and persistent in the n8n UI — confirm with the user before enabling it. Nothing ever disables it implicitly. `timeoutMs` (5000-600000) is the client deadline for a native call.
+
+Every response states `source` and `backend` (`n8n-mcp` for local, `official-mcp` for native). The examples below use `source: "local"` unless noted.
 
 ### List Versions
 ```javascript
@@ -553,15 +565,53 @@ n8n_workflow_versions({
   workflowId: "workflow-id",
   limit: 10
 })
+
+// n8n's own history (edits made in the UI included)
+n8n_workflow_versions({
+  mode: "list",
+  source: "native",
+  workflowId: "workflow-id",
+  limit: 20,
+  offset: 0
+})
 ```
 
 ### Get Specific Version
 ```javascript
 n8n_workflow_versions({
   mode: "get",
-  versionId: 123
+  workflowId: "workflow-id",
+  versionId: 123          // local ids are numbers
+})
+
+n8n_workflow_versions({
+  mode: "get",
+  source: "native",
+  workflowId: "workflow-id",
+  versionId: "8f3c…"      // native ids are strings, from the native list
 })
 ```
+
+### Diff Two Versions
+```javascript
+// Local: added/removed/modified nodes reported as node IDs (data.format: "n8n-mcp")
+n8n_workflow_versions({
+  mode: "diff",
+  workflowId: "workflow-id",
+  versionId: 122,
+  toVersionId: 123
+})
+
+// Native: n8n's own payload with field-level before/after values (data.format: "n8n", n8n 2.36+)
+n8n_workflow_versions({
+  mode: "diff",
+  source: "native",
+  workflowId: "workflow-id",
+  versionId: "8f3c…",
+  toVersionId: "a91d…"
+})
+```
+Both versions must come from the same source and the same workflow; a mismatch is refused, not silently compared.
 
 ### Rollback to Previous Version
 ```javascript
@@ -569,11 +619,20 @@ n8n_workflow_versions({
   mode: "rollback",
   workflowId: "workflow-id",
   versionId: 123,  // Optional: specific version
-  validateBefore: true  // Default: validate before rollback
+  validateBefore: true  // Default: validate before rollback (local only)
+})
+
+// Native rollback restores n8n's own version; no local validation runs
+n8n_workflow_versions({
+  mode: "rollback",
+  source: "native",
+  workflowId: "workflow-id",
+  versionId: "8f3c…"
 })
 ```
 
 ### Delete Versions
+Local snapshots only (`source: "native"` returns `MODE_NOT_SUPPORTED_FOR_SOURCE`).
 ```javascript
 // Delete specific version
 n8n_workflow_versions({
@@ -591,6 +650,7 @@ n8n_workflow_versions({
 ```
 
 ### Prune Old Versions
+Local snapshots only.
 ```javascript
 n8n_workflow_versions({
   mode: "prune",
@@ -601,31 +661,57 @@ n8n_workflow_versions({
 
 ---
 
-## n8n_test_workflow (TRIGGER EXECUTION)
+## n8n_test_workflow (RUNNING WORKFLOWS)
 
-**Use when**: Testing workflow execution
+**Use when**: Running a workflow to test it
 
-**Auto-detects** trigger type (webhook, form, chat)
+`method` picks the path. `auto` (default) and `trigger` fire a webhook/form/chat trigger over HTTP through the Public API — the workflow must be active. `prepare`, `pinned` and `direct` go through n8n's MCP server (`N8N_MCP_ACCESS_TOKEN`, n8n 2.34+, workflow "Available in MCP") and also work for inactive workflows and workflows without an HTTP trigger. `auto` never runs anything through n8n's MCP server: without an HTTP trigger it reports that the workflow cannot be triggered and names the other methods.
+
+**Both routed run methods execute real nodes.** `direct` runs every node; `pinned` substitutes pinned data only for trigger nodes, nodes with credentials and HTTP Request nodes, so Code, Set, If and credential-free I/O (Execute Command, file read/write) still run for real. Confirm with the user before running a workflow that writes anywhere. `executionMode: "production"` (on `direct`) changes the execution context and how the run is recorded, not whether it has side effects — never pass it unasked. SKILL.md → "Running Workflows" has the same methods as a side-by-side table.
 
 ```javascript
-// Test webhook workflow
+// HTTP trigger path (method auto/trigger): the older fields still apply here
 n8n_test_workflow({
   workflowId: "workflow-id",
   triggerType: "webhook",  // Optional: auto-detected
   httpMethod: "POST",
   data: {message: "Hello!"},
   waitForResponse: true,
-  timeout: 120000
+  timeout: 120000          // HTTP trigger path only
 })
 
-// Test chat workflow
 n8n_test_workflow({
   workflowId: "workflow-id",
   triggerType: "chat",
   message: "Hello, AI agent!",
   sessionId: "session-123"  // For conversation continuity
 })
+
+// Which nodes need pinned data (read-only)
+n8n_test_workflow({
+  workflowId: "workflow-id",
+  method: "prepare"
+})
+
+// Run with pinned data standing in for trigger, credentialed and HTTP Request nodes
+n8n_test_workflow({
+  workflowId: "workflow-id",
+  method: "pinned",
+  pinData: {"Webhook": [{"json": {"id": "123"}}]},  // keyed by node name; items wrapped as {json: ...}
+  timeoutMs: 300000         // client deadline for the official call (5000-600000)
+})
+
+// Start a run without a webhook; returns once the run has started
+n8n_test_workflow({
+  workflowId: "workflow-id",
+  method: "direct",
+  data: {message: "Hello!"},
+  triggerNodeName: "Manual Trigger"   // optional; required by n8n when inputs are given
+})
+// then poll: n8n_executions({action: "get", id: executionId})
 ```
+
+`timeout` applies to the HTTP trigger path only; the routed methods use `timeoutMs`. A workflow whose "Available in MCP" setting is off comes back as `WORKFLOW_NOT_EXPOSED`; re-running with `exposeToMcp: true` enables that setting on the workflow (a visible, persistent change — confirm with the user first).
 
 ---
 
@@ -869,22 +955,42 @@ n8n_validate_workflow({
 
 **Use when**: Retrieving workflow details
 
+n8n has a **draft/publish model**: the workflow body holds the draft (your latest edits),
+while `mode: "active"` returns the published graph that's actually running. Pick the mode by
+how much you need and how big the workflow is.
+
 **Modes**:
-- `full` (default) - Complete workflow JSON
-- `details` - Full + execution stats
-- `structure` - Nodes + connections only
-- `minimal` - ID, name, active, tags
+- `full` (default) - Draft workflow JSON + metadata
+- `details` - Full + execution stats (success/error counts, last run)
+- `active` - The published (running) graph; returns `code: "NO_ACTIVE_VERSION"` if the workflow was never activated
+- `structure` - Nodes + connections only (topology, no `parameters`)
+- `filtered` - Full config of **only** the nodes named in `nodeNames` (matched by node name *or* node id), plus light metadata. Use it to read one heavy node — e.g. a Code node with long `jsCode`/`pythonCode` — on a large workflow that would otherwise get truncated client-side when fetched whole
+- `minimal` - ID, name, active, tags (fastest)
 
 ```javascript
-// Full workflow
+// Full draft workflow
 n8n_get_workflow({id: "workflow-id"})
 
-// Just structure
+// Just the topology (cheap; strips parameters)
 n8n_get_workflow({id: "workflow-id", mode: "structure"})
+
+// Read one heavy node without the whole workflow (avoids client-side truncation)
+n8n_get_workflow({id: "workflow-id", mode: "filtered", nodeNames: ["Process Data"]})
 
 // Minimal metadata
 n8n_get_workflow({id: "workflow-id", mode: "minimal"})
 ```
+
+**Recommended flow for big workflows**: `mode: "structure"` to discover node names cheaply →
+`mode: "filtered"` with those names to pull the specific heavy node's full config. This is the
+fix for the case where `full`/`active` returns a payload large enough that the client truncates
+it and you can't read the Code-node source at all.
+
+**`filtered` mode returns**: `{ id, name, active, isArchived, nodes[] (full config of matched nodes only), nodeCount (total in workflow), returnedCount, notFound? }`. It omits `connections` and the rest of the graph by design, so the response stays small.
+
+**`filtered` pitfalls**:
+- Requires a non-empty `nodeNames` array. Entries that match nothing come back in a `notFound` list rather than erroring, so a partial request stays transparent — check `notFound` before assuming a node is missing.
+- `nodeNames` matches each entry against node **name OR id** in one namespace, so `returnedCount` can exceed `nodeNames.length` when a name collides with another node's id, or when the workflow has duplicate node names. Disambiguate by the `id` on each returned node.
 
 ---
 
@@ -926,6 +1032,193 @@ n8n_executions({
   id: "execution-id"
 })
 ```
+
+---
+
+## n8n_evaluations (EVALUATION TEST RUNS)
+
+**Use when**: Working with evaluation test runs — starting or cancelling a run, polling one in progress, comparing metrics across runs, pulling per-case results into a report or dashboard.
+
+Reads (`list_runs`/`get_run`/`list_cases`) require n8n >= 2.30 and an API key created on 2.30+; `run`/`cancel` require n8n >= 2.32 and a key created on 2.32+ — older keys silently lack the `testRun` scopes. A 403 can mean: a key created before the action's minimum version (re-create it), evaluations not licensed on the plan, or the key's owner lacking access to the workflow — for `run`/`cancel`, specifically the `workflow:execute` scope. Runs exist only for workflows with an evaluation trigger.
+
+### List Test Runs
+```javascript
+n8n_evaluations({
+  action: "list_runs",
+  workflowId: "workflow-id",
+  status: "completed"  // new, running, completed, error, cancelled
+})
+```
+
+### Get a Run (aggregated metrics)
+```javascript
+n8n_evaluations({
+  action: "get_run",
+  workflowId: "workflow-id",
+  runId: "run-id"
+})
+// → status, finalResult (success/error/warning), metrics, testCaseCount
+// metrics is a flat name → number/boolean map: your custom metrics plus
+// n8n's automatic ones (promptTokens, completionTokens, totalTokens, executionTime)
+```
+
+### Per-Case Results
+```javascript
+n8n_evaluations({
+  action: "list_cases",
+  workflowId: "workflow-id",
+  runId: "run-id"
+})
+// Default limit 20 — per-case inputs/outputs can be large; paginate with
+// cursor rather than raising the limit.
+// Each case carries an executionId — drill into the underlying execution
+// with n8n_executions({action: "get", id: executionId, mode: "error"})
+```
+
+### Start a Run
+```javascript
+n8n_evaluations({
+  action: "run",
+  workflowId: "workflow-id"
+})
+// → {id, status: "new", createdAt} — poll with get_run until completed
+```
+`run` executes the workflow once per dataset row — real nodes fire (HTTP calls,
+DB writes, sends) and LLM metric calls cost money. Ask the user before starting
+a run, especially against a large dataset.
+
+### Cancel a Run
+```javascript
+n8n_evaluations({
+  action: "cancel",
+  workflowId: "workflow-id",
+  runId: "run-id"
+})
+// → {id, status: "cancelled"} plus a note: in-flight cases stop
+// asynchronously — confirm with get_run that the run reached "cancelled"
+```
+
+**Gotchas**:
+- A 404 can mean three things: the instance predates the action's minimum version, the workflowId is wrong, or the runId belongs to a different workflow (the tool's error message disambiguates using the instance version when it can read it)
+- Pre-2.32 instances answer `run` with 405 (the route exists, GET-only) and `cancel` with 404 (the route does not exist); the tool folds both into its upgrade guidance
+- 409 on `run` = the workflow has no evaluation trigger; 409 on `cancel` = the run already finished
+- 402 on `run` = the license's evaluation-run quota is exhausted
+- Evaluations are license/quota-gated in n8n — an unlicensed instance answers `run`/`cancel` with 403, and its reads have no runs to return
+- Compare `metrics` across runs of the same workflow to catch prompt/model regressions
+
+---
+
+## n8n_manage_folders (FOLDER MANAGEMENT)
+
+**Use when**: Organizing workflows into folders — creating structure before deploying a batch, restructuring a grown instance, or finding where to place a new workflow.
+
+Folder CRUD needs n8n >= 2.19 and a licensed instance (folders unlock on the **registered free Community tier** — Settings → Usage and plan → register — and up) plus `folder:*` API key scopes. Placing *workflows* into folders needs n8n >= 2.32 and happens in the workflow tools (`parentFolderId` on `n8n_create_workflow`, `moveToFolder` op), not here.
+
+### 6 Actions
+
+`create`, `list`, `get`, `rename`, `move`, `delete`. `projectId` defaults to `'personal'` (the calling user's personal project) on every action — pass a real project ID on multi-project enterprise instances.
+
+### Create a Folder
+
+```javascript
+n8n_manage_folders({action: "create", name: "Production"})
+// Nested: add parentFolderId: "abc123"
+// → {id, name, parentFolderId}
+```
+
+### List Folders (with contents counts)
+
+```javascript
+n8n_manage_folders({action: "list"})
+// Optional: nameFilter (contains match), parentFolderId (direct children only),
+//           sortBy ("name:asc" ... default "updatedAt:desc"), skip, take (max 100)
+// → folders: [{id, name, parentFolder, workflowCount, subFolderCount, path}], count
+// count = total matching the query, not the page size; path = names from root
+```
+
+### Folder Details (recursive totals)
+
+```javascript
+n8n_manage_folders({action: "get", folderId: "abc123"})
+// → {..., totalSubFolders, totalWorkflows}  // recursive — this is how you verify
+//    a workflow placement, since n8n never reports a workflow's folder directly
+```
+
+### Rename / Move
+
+```javascript
+n8n_manage_folders({action: "rename", folderId: "abc123", name: "Staging"})
+n8n_manage_folders({action: "move", folderId: "abc123", parentFolderId: "def456"})
+n8n_manage_folders({action: "move", folderId: "abc123", parentFolderId: null})  // → project root
+```
+
+### Delete (read this one)
+
+```javascript
+n8n_manage_folders({action: "delete", folderId: "abc123", transferToFolderId: "0"})
+```
+
+Without `transferToFolderId`, the folder's workflows are moved to the project root **and ARCHIVED** (deactivated), and sub-folders are deleted. Pass `transferToFolderId` to move contents somewhere first — `"0"` means the project root and keeps workflows active. Prefer the transfer form unless archiving is intended.
+
+**Gotchas**:
+- Folder names are not unique — `list` before `create` to avoid duplicates
+- A workflow's folder cannot be read back through the API; don't build logic that queries folder membership. Folder contents are visible only as counts
+- The `'personal'` default resolves through the projects API when licensed; on Community (where that API is 403) it infers the project from an existing workflow — a brand-new instance with zero workflows needs an explicit `projectId`, or create any workflow first
+- 403 = missing `folder:*` scopes or an unregistered/unlicensed instance; 404 = wrong project/folder ID, or n8n < 2.19 (no folders API at all)
+- On n8n 2.19–2.31 folder CRUD works but workflow placement doesn't (that needs 2.32+)
+
+---
+
+## n8n_manage_variables (VARIABLES)
+
+**Use when**: Setting up environment-specific values (base URLs, channel names, thresholds) that workflows read as `{{ $vars.KEY }}`, so the same workflow JSON runs on staging and production; checking which variables exist before deploying a workflow that uses them.
+
+Variables need an n8n license with the **Variables** feature (not the free Community edition, and not every paid plan) and an API key with `variable:*` scopes. Without them every action returns 403. A 403 is not retryable: tell the user, and do not write `$vars` expressions for that instance. Operators can remove the tool with `DISABLE_ENTERPRISE_TOOLS=true`.
+
+### 5 Actions
+
+`list`, `get`, `create`, `update`, `delete`. A variable is **global** (the default) or belongs to **one project**. Keys are unique per scope, so `API_URL` can exist once globally and once in each project. On `create` and `update`, `projectId: "global"` (or `null`) targets the global scope. On `list` and `get`, only `"global"` filters to globals: `null` there means no filter, so the call searches every scope the API key can see. A project variable is visible only to workflows in that project; workflows in other projects cannot read it, so create it in the project that runs the workflow, or globally if several projects need it.
+
+### Create
+
+```javascript
+n8n_manage_variables({action: "create", key: "API_BASE_URL", value: "https://api.example.com"})
+// Project-scoped: add projectId: "<project id>"  (find it with n8n_list_catalog)
+// → {id, key, value, type, project}   project = null for globals
+```
+
+Keys: letters, digits and underscores, not starting with a digit, max 50 characters. Values: strings up to 1000 characters.
+
+### List / Get
+
+```javascript
+n8n_manage_variables({action: "list"})                        // up to 250 per page, continue with cursor
+n8n_manage_variables({action: "list", projectId: "global"})   // globals only
+n8n_manage_variables({action: "list", state: "empty"})        // variables with an empty value
+n8n_manage_variables({action: "get", key: "API_BASE_URL"})    // or id: "..."
+```
+
+`get` by key fails instead of guessing when the key exists in several scopes; it returns the matches in `details.matches`. Pass `projectId` or the `id`.
+
+### Update / Delete
+
+```javascript
+n8n_manage_variables({action: "update", id: "abc123", value: "https://staging.example.com"})
+n8n_manage_variables({action: "update", id: "abc123", key: "API_URL"})        // rename
+n8n_manage_variables({action: "update", id: "abc123", projectId: "global"})   // make global
+n8n_manage_variables({action: "update", id: "abc123", clearValue: true})      // empty the value
+n8n_manage_variables({action: "delete", id: "abc123"})
+```
+
+Pass only the fields that change; the tool fills in the rest from the current variable.
+
+**Gotchas**:
+- Workflows can read variables but never change them — no Set or Code node can write `$vars`
+- Values are readable by every user in their scope and appear in expressions — keep secrets in credentials
+- `value: ""` on update is ignored (some MCP clients send empty strings for every unset field); use `clearValue: true`
+- Renaming a key or deleting a variable breaks every `{{ $vars.KEY }}` that uses it — search the workflows first
+- Partial updates are not conditional: when several clients edit one variable at once, pass both `key` and `value`
+- 400 "already exists" = the key is taken in that scope (update the existing one); "Variables limit reached" = the license caps the count; `INCOMPLETE_SEARCH` = a key search across all scopes hit the 10,000-variable cap (pass `projectId` or the `id`)
 
 ---
 
@@ -1032,7 +1325,9 @@ update → update → update → ... (56s avg between edits)
 - `n8n_workflow_versions` - Version control & rollback
 - `n8n_test_workflow` - Trigger execution
 - `n8n_executions` - Manage executions
+- `n8n_evaluations` - Evaluation test runs: reads (n8n 2.30+), run/cancel (n8n 2.32+)
 - `n8n_manage_datatable` - Data table and row management
+- `n8n_manage_variables` - Instance variables (`$vars`; needs a license that includes Variables)
 - `n8n_manage_credentials` - Credential CRUD + schema discovery
 - `n8n_audit_instance` - Security audit (built-in + custom scan)
 - `n8n_delete_workflow` - Permanently delete workflows

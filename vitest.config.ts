@@ -1,24 +1,34 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 import path from 'path';
 
 export default defineConfig({
   test: {
     globals: true,
+    // UI has its own DOM and browser configuration. Agent worktrees under
+    // .claude/ hold stale copies of the test suite.
+    exclude: [...configDefaults.exclude, 'ui-apps/**', '.claude/**'],
     environment: 'node',
     // Only include global-setup.ts, remove msw-setup.ts from global setup
     setupFiles: ['./tests/setup/global-setup.ts'],
+    // NOTE: the orphaned-workflow sweep (tests/setup/integration-global-setup.ts,
+    // issue #1102) is registered only in vitest.config.integration.ts, not
+    // here. `npm test` still runs the integration files when credentials are
+    // configured, but a run selected by file (often unit-only) must not start
+    // an instance-wide deletion; each integration file's own `afterEach`
+    // cleanup handles its resources, and `npm run test:integration` / the
+    // maintenance script sweep leaks from crashed runs.
     // Load environment variables from .env.test
     env: {
-      NODE_ENV: 'test'
+      NODE_ENV: 'test',
+      // Tests must never talk to the telemetry backend. Without this the
+      // first-run default is enabled, so integration tests that construct a
+      // server would ship CI-generated rows to the production project and block
+      // each shutdown on a real round-trip.
+      N8N_MCP_TELEMETRY_DISABLED: 'true'
     },
     // Test execution settings
     pool: 'threads',
-    poolOptions: {
-      threads: {
-        maxThreads: parseInt(process.env.TEST_MAX_WORKERS || '4', 10),
-        minThreads: 1
-      }
-    },
+    maxWorkers: parseInt(process.env.TEST_MAX_WORKERS || '4', 10),
     // No retries - flaky tests should be fixed, not masked
     retry: 0,
     // Test reporter - reduce reporters in CI to prevent hanging
@@ -49,8 +59,7 @@ export default defineConfig({
         branches: 70,
         statements: 75
       },
-      // Add coverage-specific settings to prevent hanging
-      all: false, // Don't collect coverage for untested files
+      // Coverage is collected only for files a test loads (no coverage.include).
       skipFull: true // Skip files with 100% coverage
     },
     // Test isolation

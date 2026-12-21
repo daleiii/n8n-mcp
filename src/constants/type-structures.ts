@@ -5,7 +5,7 @@
  * These structures define the expected data format, JavaScript type,
  * validation rules, and examples for each property type.
  *
- * Based on n8n-workflow v2.4.2 NodePropertyTypes
+ * Based on n8n-workflow v2.31.3 NodePropertyTypes
  *
  * @module constants/type-structures
  * @since 2.23.0
@@ -540,22 +540,6 @@ export const TYPE_STRUCTURES: Record<NodePropertyTypes, TypeStructure> = {
 		],
 	},
 
-	button: {
-		type: 'special',
-		jsType: 'string',
-		description: 'Clickable button that triggers an action',
-		example: '',
-		validation: {
-			allowEmpty: true,
-			allowExpressions: false,
-		},
-		notes: [
-			'Triggers action when clicked',
-			'Does not store a value',
-			'Action defined in routing property',
-		],
-	},
-
 	callout: {
 		type: 'special',
 		jsType: 'string',
@@ -602,6 +586,46 @@ export const TYPE_STRUCTURES: Record<NodePropertyTypes, TypeStructure> = {
 			'Selects from available workflows',
 			'Returns workflow ID',
 			'Used in Execute Workflow node',
+		],
+	},
+
+	agentSelector: {
+		type: 'special',
+		jsType: 'object',
+		description: 'Resource locator for selecting an agent to send a message to',
+		structure: {
+			properties: {
+				mode: {
+					type: 'string',
+					description: 'How the agent is specified',
+					enum: ['list', 'id'],
+					required: true,
+				},
+				value: {
+					type: 'string',
+					description: 'The agent identifier',
+					required: true,
+				},
+			},
+			required: ['mode', 'value'],
+		},
+		example: {
+			mode: 'list',
+			value: 'agent-123',
+		},
+		examples: [
+			{ mode: 'id', value: 'agent-123' },
+			{ mode: 'id', value: '{{ $json.agentId }}' },
+		],
+		validation: {
+			allowEmpty: false,
+			allowExpressions: true,
+		},
+		notes: [
+			'Resource locator shape, validated like resourceLocator',
+			'Used in the Message an Agent node',
+			"n8n's editor also writes an __rl: true marker, which is not required",
+			'Added in n8n 2.31',
 		],
 	},
 
