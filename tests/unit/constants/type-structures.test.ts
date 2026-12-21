@@ -11,10 +11,9 @@ import { isTypeStructure } from '@/types/type-structures';
 import type { NodePropertyTypes } from 'n8n-workflow';
 
 describe('TYPE_STRUCTURES', () => {
-	// All 23 NodePropertyTypes from n8n-workflow
+	// All 23 NodePropertyTypes from n8n-workflow (3.0 removed 'button')
 	const ALL_PROPERTY_TYPES: NodePropertyTypes[] = [
 		'boolean',
-		'button',
 		'collection',
 		'color',
 		'dateTime',
@@ -36,6 +35,7 @@ describe('TYPE_STRUCTURES', () => {
 		'assignmentCollection',
 		'credentials',
 		'workflowSelector',
+		'agentSelector',
 	];
 
 	describe('Completeness', () => {
@@ -239,11 +239,6 @@ describe('TYPE_STRUCTURES', () => {
 		describe('UI Types', () => {
 			it('should define hidden as special type', () => {
 				const structure = TYPE_STRUCTURES.hidden;
-				expect(structure.type).toBe('special');
-			});
-
-			it('should define button as special type', () => {
-				const structure = TYPE_STRUCTURES.button;
 				expect(structure.type).toBe('special');
 			});
 

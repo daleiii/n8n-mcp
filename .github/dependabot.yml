@@ -25,16 +25,27 @@ updates:
       prefix-development: "deps-dev"
       include: "scope"
     groups:
+      # Version updates (weekly schedule): batch minor/patch bumps.
       production-dependencies:
+        applies-to: version-updates
         dependency-type: "production"
         update-types:
           - "minor"
           - "patch"
       development-dependencies:
+        applies-to: version-updates
         dependency-type: "development"
         update-types:
           - "minor"
           - "patch"
+      # Security updates: batch the advisory-driven PRs into two grouped PRs
+      # (runtime vs dev) so the alert backlog cannot re-accumulate one-PR-per-CVE.
+      production-security:
+        applies-to: security-updates
+        dependency-type: "production"
+      development-security:
+        applies-to: security-updates
+        dependency-type: "development"
     labels:
       - "dependencies"
       - "security"
@@ -53,6 +64,15 @@ updates:
       # so the intent is unambiguous for the package we actually depend on.
       - dependency-name: "@n8n/*"
       - dependency-name: "@n8n/n8n-nodes-langchain"
+      # @modelcontextprotocol/sdk and zod are pinned to exact versions on purpose:
+      # zod v4 breaks the MCP SDK ("_zod" property errors) and the SDK/zod pair is
+      # verified by the "Fresh Install Dependency Check" CI guard (see issues
+      # #440, #444, #446, #447, #450). Their versions are also mirrored in
+      # package.runtime.json, which Dependabot cannot manage. A Dependabot bump
+      # therefore always fails CI, so exclude them and update via a manual,
+      # compatibility-tested change instead.
+      - dependency-name: "@modelcontextprotocol/sdk"
+      - dependency-name: "zod"
     rebase-strategy: "auto"
 
   # Monitor the UI apps package (its own lockfile; built by `npm run build:ui`).
@@ -118,6 +138,10 @@ updates:
     commit-message:
       prefix: "docker"
       include: "scope"
+    ignore:
+      # Stay on the LTS line used by the images; bump majors by hand.
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
     labels:
       - "docker"
       - "dependencies"

@@ -21,21 +21,20 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
 
+      # --legacy-peer-deps matches upstream's CI (test.yml); the lock does not
+      # install without it. better-sqlite3 is an optionalDependency, so it is
+      # included here on Linux.
       - name: Install dependencies
-        run: npm install
-
-      - name: Install better-sqlite3 for FTS5 support
-        run: npm install better-sqlite3 --save-dev
+        run: npm ci --legacy-peer-deps
 
       - name: Build TypeScript
         run: npm run build
 
-      - name: Remove old database
-        run: rm -f data/nodes.db data/nodes.db-shm data/nodes.db-wal
-
+      # Rebuild in place: rebuild.ts replaces core nodes but keeps community nodes
+      # and templates, which it cannot regenerate. Deleting the file first loses them.
       - name: Rebuild database
         run: npm run rebuild
 
@@ -55,7 +54,15 @@ jobs:
               process.exit(1);
             }
             const count = db.prepare('SELECT COUNT(*) as count FROM nodes').get();
+            const community = db.prepare('SELECT COUNT(*) as count FROM nodes WHERE is_community = 1').get();
+            const templates = db.prepare('SELECT COUNT(*) as count FROM templates').get();
             console.log('Total nodes:', count.count);
+            console.log('Community nodes:', community.count);
+            console.log('Templates:', templates.count);
+            if (community.count === 0 || templates.count === 0) {
+              console.error('ERROR: community nodes or templates missing - was the database deleted before rebuild?');
+              process.exit(1);
+            }
             db.close();
           "
 

@@ -34,12 +34,13 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 20
+          node-version: 22
+          check-latest: true
 
       - name: Build package
         # See test.yml for the --legacy-peer-deps rationale (mappersmith / diff conflict).
@@ -59,6 +60,11 @@ jobs:
         working-directory: /tmp/fresh-install-test
         run: |
           npm init -y
+          # npm applies `overrides` only from the root project, so copy ours. The
+          # isolated-vm stub skips a native build that this check does not need. The
+          # published package is built from package.runtime.json, which has no n8n
+          # packages, so npm users do not need the overrides.
+          node -e "const fs=require('fs');const p=require('./package.json');p.overrides=require(process.env.GITHUB_WORKSPACE+'/package.json').overrides;fs.writeFileSync('package.json',JSON.stringify(p,null,2))"
           # Install from tarball WITHOUT lockfile (simulates npm install n8n-mcp)
           # Use --ignore-scripts to skip native compilation of transitive deps like isolated-vm
           # (n8n-mcp only reads node metadata, it doesn't execute n8n nodes at runtime)
@@ -78,15 +84,21 @@ jobs:
           echo "Zod version: $ZOD_VERSION"
           echo ""
 
-          # Check MCP SDK version - must be exactly 1.28.0
+          # Check MCP SDK version - must be exactly 1.32.2
           if [[ "$SDK_VERSION" == "not found" ]]; then
             echo "❌ FAILED: Could not determine MCP SDK version!"
             echo "   The dependency may not have been installed correctly."
             exit 1
           fi
-          if [[ "$SDK_VERSION" != "1.28.0" ]]; then
+          # Deliberately hardcoded rather than read from package.json: this is a
+          # fresh install with no lockfile, so the point is to catch npm resolving
+          # something other than the pin, and to make an SDK version change an
+          # explicit edit here rather than something that rides along unnoticed.
+          # tests/unit/sdk-pin-consistency.test.ts fails if this drifts from
+          # package.json, so the deliberate edit cannot be a forgotten one.
+          if [[ "$SDK_VERSION" != "1.32.2" ]]; then
             echo "❌ FAILED: MCP SDK version mismatch!"
-            echo "   Expected: 1.28.0"
+            echo "   Expected: 1.32.2"
             echo "   Got: $SDK_VERSION"
             echo ""
             echo "This can cause runtime errors. See issues #440, #444, #446, #447, #450"
@@ -101,7 +113,7 @@ jobs:
             exit 1
           fi
           if [[ "$ZOD_VERSION" =~ ^4\. ]]; then
-            echo "❌ FAILED: Zod v4 detected - incompatible with MCP SDK 1.27.1!"
+            echo "❌ FAILED: Zod v4 detected - incompatible with the pinned MCP SDK!"
             echo "   Expected: 3.x"
             echo "   Got: $ZOD_VERSION"
             echo ""
@@ -218,7 +230,7 @@ jobs:
 
       - name: Upload dependency report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dependency-report-${{ github.run_number }}
           path: /tmp/fresh-install-test/dependency-report.txt

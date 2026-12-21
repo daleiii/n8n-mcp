@@ -157,7 +157,7 @@ describe('TypeStructureService', () => {
 
 		it('should return single example array when no examples array exists', () => {
 			// Some types might not have multiple examples
-			const examples = TypeStructureService.getExamples('button');
+			const examples = TypeStructureService.getExamples('hidden');
 			expect(Array.isArray(examples)).toBe(true);
 		});
 	});

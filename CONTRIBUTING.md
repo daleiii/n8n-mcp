@@ -7,14 +7,14 @@ Contributions are welcome! Here's how to get started.
 1. Fork the repository
 2. **Allow the maintainer to push to your fork** - When creating your PR, check "Allow edits by maintainers". This speeds up the review process and allows the maintainer to make small adjustments directly.
 3. Create a feature branch (`git checkout -b feature/your-feature`)
-4. Make your changes
+4. Make your changes and add tests for them (see [Testing](#testing))
 5. Run tests (`npm test`)
 6. Submit a pull request
 
 ## Local Development Setup
 
 **Prerequisites:**
-- [Node.js](https://nodejs.org/) (any version - automatic fallback if needed)
+- [Node.js](https://nodejs.org/) `^22.23.4 || ^24.22.1 || >=26.12.1` (the `engines` range in package.json, for both the UI build and the published server).
 - npm or yarn
 - Git
 
@@ -40,6 +40,8 @@ npm run start:http # HTTP mode for remote access
 
 ## Development Commands
 
+For UI development, `build:all`, or npm package preparation, install the UI dependencies with `npm --prefix ui-apps ci` and use the UI build prerequisite above. See [MCP UI development and testing](docs/mcp-ui-development.md) for the local lab and host verification steps.
+
 ```bash
 # Build & Test
 npm run build          # Build TypeScript
@@ -58,7 +60,9 @@ npm run dev:http       # HTTP dev mode
 
 ## Testing
 
-The project includes a comprehensive test suite:
+New functionality and bug fixes must include tests. A bug fix adds a regression test that fails without the fix, and a security fix always does. Pull requests without tests for changed behavior will be asked to add them before merge.
+
+The project includes a test suite:
 
 ```bash
 # Run all tests

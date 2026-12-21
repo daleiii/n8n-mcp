@@ -31,9 +31,9 @@ export interface WorkflowNode {
 /**
  * Get tool description from node, checking all possible property locations.
  * Different n8n tool types store descriptions in different places:
- * - toolDescription: HTTP Request Tool, Vector Store Tool
- * - description: Workflow Tool, Code Tool, AI Agent Tool
- * - options.description: SerpApi, Wikipedia, SearXNG
+ * - toolDescription: HTTP Request Tool, Vector Store Tool, AI Agent Tool
+ * - description: Workflow Tool, Code Tool
+ * - options.description: WolframAlpha
  */
 function getToolDescription(node: WorkflowNode): string | undefined {
   return (
@@ -63,182 +63,6 @@ export interface ValidationIssue {
   nodeName?: string;
   message: string;
   code?: string;
-}
-
-/**
- * 1. HTTP Request Tool Validator
- * From spec lines 883-1123
- */
-export function validateHTTPRequestTool(node: WorkflowNode): ValidationIssue[] {
-  const issues: ValidationIssue[] = [];
-
-  // 1. Check toolDescription (REQUIRED)
-  if (!getToolDescription(node)) {
-    issues.push({
-      severity: 'error',
-      nodeId: node.id,
-      nodeName: node.name,
-      message: `HTTP Request Tool "${node.name}" has no toolDescription. Add a clear description to help the LLM know when to use this API.`,
-      code: 'MISSING_TOOL_DESCRIPTION'
-    });
-  } else if (getToolDescription(node)!.trim().length < MIN_DESCRIPTION_LENGTH_MEDIUM) {
-    issues.push({
-      severity: 'warning',
-      nodeId: node.id,
-      nodeName: node.name,
-      message: `HTTP Request Tool "${node.name}" toolDescription is too short (minimum ${MIN_DESCRIPTION_LENGTH_MEDIUM} characters). Explain what API this calls and when to use it.`
-    });
-  }
-
-  // 2. Check URL (REQUIRED)
-  if (!node.parameters.url) {
-    issues.push({
-      severity: 'error',
-      nodeId: node.id,
-      nodeName: node.name,
-      message: `HTTP Request Tool "${node.name}" has no URL. Add the API endpoint URL.`,
-      code: 'MISSING_URL'
-    });
-  } else {
-    // Validate URL protocol (must be http or https)
-    try {
-      const urlObj = new URL(node.parameters.url);
-      if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
-        issues.push({
-          severity: 'error',
-          nodeId: node.id,
-          nodeName: node.name,
-          message: `HTTP Request Tool "${node.name}" has invalid URL protocol "${urlObj.protocol}". Use http:// or https:// only.`,
-          code: 'INVALID_URL_PROTOCOL'
-        });
-      }
-    } catch (e) {
-      // URL parsing failed - invalid format
-      // Only warn if it's not an n8n expression
-      if (!node.parameters.url.includes('{{')) {
-        issues.push({
-          severity: 'warning',
-          nodeId: node.id,
-          nodeName: node.name,
-          message: `HTTP Request Tool "${node.name}" has potentially invalid URL format. Ensure it's a valid URL or n8n expression.`
-        });
-      }
-    }
-  }
-
-  // 3. Validate placeholders match definitions.
-  //
-  // Linear indexOf scan instead of `/\{([^}]+)\}/g`: the greedy character
-  // class makes the regex polynomial on inputs like `{{{{{...` where no
-  // closing `}` is ever found. The manual scan is O(n) regardless of
-  // input shape. Addresses CodeQL js/polynomial-redos.
-  if (node.parameters.url || node.parameters.body || node.parameters.headers) {
-    const placeholders = new Set<string>();
-
-    const extractPlaceholders = (text: string): void => {
-      let cursor = 0;
-      while (cursor < text.length) {
-        const open = text.indexOf('{', cursor);
-        if (open === -1) return;
-        const close = text.indexOf('}', open + 1);
-        if (close === -1) return;
-        // Only record non-empty placeholder names.
-        if (close > open + 1) {
-          placeholders.add(text.slice(open + 1, close));
-        }
-        cursor = close + 1;
-      }
-    };
-
-    for (const text of [
-      node.parameters.url,
-      node.parameters.body,
-      JSON.stringify(node.parameters.headers || {}),
-    ]) {
-      if (text) {
-        extractPlaceholders(text);
-      }
-    }
-
-    // If placeholders exist in URL/body/headers
-    if (placeholders.size > 0) {
-      const definitions = node.parameters.placeholderDefinitions?.values || [];
-      const definedNames = new Set(definitions.map((d: any) => d.name));
-
-      // If no placeholderDefinitions at all, warn
-      if (!node.parameters.placeholderDefinitions) {
-        issues.push({
-          severity: 'warning',
-          nodeId: node.id,
-          nodeName: node.name,
-          message: `HTTP Request Tool "${node.name}" uses placeholders but has no placeholderDefinitions. Add definitions to describe the expected inputs.`
-        });
-      } else {
-        // Has placeholderDefinitions, check each placeholder
-        for (const placeholder of placeholders) {
-          if (!definedNames.has(placeholder)) {
-            issues.push({
-              severity: 'error',
-              nodeId: node.id,
-              nodeName: node.name,
-              message: `HTTP Request Tool "${node.name}" Placeholder "${placeholder}" in URL but it's not defined in placeholderDefinitions.`,
-              code: 'UNDEFINED_PLACEHOLDER'
-            });
-          }
-        }
-
-        // Check for defined but unused placeholders
-        for (const def of definitions) {
-          if (!placeholders.has(def.name)) {
-            issues.push({
-              severity: 'warning',
-              nodeId: node.id,
-              nodeName: node.name,
-              message: `HTTP Request Tool "${node.name}" defines placeholder "${def.name}" but doesn't use it.`
-            });
-          }
-        }
-      }
-    }
-  }
-
-  // 4. Validate authentication
-  if (node.parameters.authentication === 'predefinedCredentialType' &&
-      (!node.credentials || Object.keys(node.credentials).length === 0)) {
-    issues.push({
-      severity: 'error',
-      nodeId: node.id,
-      nodeName: node.name,
-      message: `HTTP Request Tool "${node.name}" requires credentials but none are configured.`,
-      code: 'MISSING_CREDENTIALS'
-    });
-  }
-
-  // 5. Validate HTTP method
-  const validMethods = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS'];
-  if (node.parameters.method && !validMethods.includes(node.parameters.method.toUpperCase())) {
-    issues.push({
-      severity: 'error',
-      nodeId: node.id,
-      nodeName: node.name,
-      message: `HTTP Request Tool "${node.name}" has invalid HTTP method "${node.parameters.method}". Use one of: ${validMethods.join(', ')}.`,
-      code: 'INVALID_HTTP_METHOD'
-    });
-  }
-
-  // 6. Validate body for POST/PUT/PATCH
-  if (['POST', 'PUT', 'PATCH'].includes(node.parameters.method?.toUpperCase())) {
-    if (!node.parameters.body && !node.parameters.jsonBody) {
-      issues.push({
-        severity: 'warning',
-        nodeId: node.id,
-        nodeName: node.name,
-        message: `HTTP Request Tool "${node.name}" uses ${node.parameters.method} but has no body. Consider adding a body or using GET instead.`
-      });
-    }
-  }
-
-  return issues;
 }
 
 /**
@@ -294,10 +118,10 @@ export function validateVectorStoreTool(
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
 
-  // 1. Check toolDescription (REQUIRED)
+  // 1. Check toolDescription (optional in n8n - the tool runs without it)
   if (!getToolDescription(node)) {
     issues.push({
-      severity: 'error',
+      severity: 'warning',
       nodeId: node.id,
       nodeName: node.name,
       message: `Vector Store Tool "${node.name}" has no toolDescription. Add one to explain what data it searches.`,
@@ -335,10 +159,10 @@ export function validateVectorStoreTool(
 export function validateWorkflowTool(node: WorkflowNode, reverseConnections?: Map<string, ReverseConnection[]>): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
 
-  // 1. Check toolDescription (REQUIRED)
+  // 1. Check toolDescription (optional in n8n - the tool runs without it)
   if (!getToolDescription(node)) {
     issues.push({
-      severity: 'error',
+      severity: 'warning',
       nodeId: node.id,
       nodeName: node.name,
       message: `Workflow Tool "${node.name}" has no toolDescription. Add one to help the LLM know when to use this tool.`,
@@ -370,14 +194,14 @@ export function validateAIAgentTool(
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
 
-  // 1. Check toolDescription (REQUIRED)
+  // 1. Check toolDescription (n8n applies the schema default when unset, so
+  // execution is fine - a specific description just improves tool selection)
   if (!getToolDescription(node)) {
     issues.push({
-      severity: 'error',
+      severity: 'info',
       nodeId: node.id,
       nodeName: node.name,
-      message: `AI Agent Tool "${node.name}" has no toolDescription. Add one to help the LLM know when to use this tool.`,
-      code: 'MISSING_TOOL_DESCRIPTION'
+      message: `AI Agent Tool "${node.name}" has no toolDescription. n8n uses the generic default "AI Agent that can call other tools" - add a specific description to improve tool selection.`
     });
   }
 
@@ -411,25 +235,25 @@ export function validateAIAgentTool(
 export function validateMCPClientTool(node: WorkflowNode): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
 
-  // 1. Check toolDescription (REQUIRED)
-  if (!getToolDescription(node)) {
-    issues.push({
-      severity: 'error',
-      nodeId: node.id,
-      nodeName: node.name,
-      message: `MCP Client Tool "${node.name}" has no toolDescription. Add one to help the LLM know when to use this tool.`,
-      code: 'MISSING_TOOL_DESCRIPTION'
-    });
-  }
+  // No toolDescription check: the node has no description parameter -
+  // per-tool descriptions come from the MCP server itself.
 
-  // 2. Check serverUrl (REQUIRED)
-  if (!node.parameters.serverUrl) {
+  // Check MCP endpoint (REQUIRED): sseEndpoint for the "sse" transport,
+  // endpointUrl for "httpStreamable". When serverTransport is unset the
+  // default depends on typeVersion, so accept either field.
+  const transport = node.parameters.serverTransport;
+  const hasEndpoint =
+    transport === 'sse' ? Boolean(node.parameters.sseEndpoint) :
+    transport === 'httpStreamable' ? Boolean(node.parameters.endpointUrl) :
+    Boolean(node.parameters.sseEndpoint || node.parameters.endpointUrl);
+
+  if (!hasEndpoint) {
     issues.push({
       severity: 'error',
       nodeId: node.id,
       nodeName: node.name,
-      message: `MCP Client Tool "${node.name}" has no serverUrl. Configure the MCP server URL.`,
-      code: 'MISSING_SERVER_URL'
+      message: `MCP Client Tool "${node.name}" has no MCP endpoint configured. Set sseEndpoint (SSE transport) or endpointUrl (HTTP Streamable transport).`,
+      code: 'MISSING_MCP_ENDPOINT'
     });
   }
 
@@ -454,48 +278,13 @@ export function validateThinkTool(_node: WorkflowNode): ValidationIssue[] {
  * 9-12. Search Tools Validators
  * From spec lines 1833-2139
  */
-export function validateSerpApiTool(node: WorkflowNode): ValidationIssue[] {
-  const issues: ValidationIssue[] = [];
-
-  // 1. Check toolDescription (REQUIRED)
-  if (!getToolDescription(node)) {
-    issues.push({
-      severity: 'error',
-      nodeId: node.id,
-      nodeName: node.name,
-      message: `SerpApi Tool "${node.name}" has no toolDescription. Add one to explain when to use Google search.`,
-      code: 'MISSING_TOOL_DESCRIPTION'
-    });
-  }
-
-  // 2. Check credentials (RECOMMENDED)
-  if (!node.credentials || !node.credentials.serpApiApi) {
-    issues.push({
-      severity: 'warning',
-      nodeId: node.id,
-      nodeName: node.name,
-      message: `SerpApi Tool "${node.name}" requires SerpApi credentials. Configure your API key.`
-    });
-  }
-
-  return issues;
-}
-
 export function validateWikipediaTool(node: WorkflowNode): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
 
-  // 1. Check toolDescription (REQUIRED)
-  if (!getToolDescription(node)) {
-    issues.push({
-      severity: 'error',
-      nodeId: node.id,
-      nodeName: node.name,
-      message: `Wikipedia Tool "${node.name}" has no toolDescription. Add one to explain when to use Wikipedia.`,
-      code: 'MISSING_TOOL_DESCRIPTION'
-    });
-  }
+  // Wikipedia Tool has a built-in description and no description parameter -
+  // no toolDescription check (same as Calculator/Think)
 
-  // 2. Validate language if specified
+  // 1. Validate language if specified
   if (node.parameters.language) {
     const validLanguageCodes = /^[a-z]{2,3}$/;  // ISO 639 codes
     if (!validLanguageCodes.test(node.parameters.language)) {
@@ -514,18 +303,10 @@ export function validateWikipediaTool(node: WorkflowNode): ValidationIssue[] {
 export function validateSearXngTool(node: WorkflowNode): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
 
-  // 1. Check toolDescription (REQUIRED)
-  if (!getToolDescription(node)) {
-    issues.push({
-      severity: 'error',
-      nodeId: node.id,
-      nodeName: node.name,
-      message: `SearXNG Tool "${node.name}" has no toolDescription. Add one to explain when to use SearXNG.`,
-      code: 'MISSING_TOOL_DESCRIPTION'
-    });
-  }
+  // SearXNG Tool has a built-in description and no description parameter -
+  // no toolDescription check (same as Calculator/Think)
 
-  // 2. Check baseUrl (REQUIRED)
+  // 1. Check baseUrl (REQUIRED)
   if (!node.parameters.baseUrl) {
     issues.push({
       severity: 'error',
@@ -570,7 +351,6 @@ export function validateWolframAlphaTool(node: WorkflowNode): ValidationIssue[] 
  * Helper: Map node types to validator functions
  */
 export const AI_TOOL_VALIDATORS = {
-  'nodes-langchain.toolHttpRequest': validateHTTPRequestTool,
   'nodes-langchain.toolCode': validateCodeTool,
   'nodes-langchain.toolVectorStore': validateVectorStoreTool,
   'nodes-langchain.toolWorkflow': validateWorkflowTool,
@@ -578,7 +358,6 @@ export const AI_TOOL_VALIDATORS = {
   'nodes-langchain.mcpClientTool': validateMCPClientTool,
   'nodes-langchain.toolCalculator': validateCalculatorTool,
   'nodes-langchain.toolThink': validateThinkTool,
-  'nodes-langchain.toolSerpApi': validateSerpApiTool,
   'nodes-langchain.toolWikipedia': validateWikipediaTool,
   'nodes-langchain.toolSearXng': validateSearXngTool,
   'nodes-langchain.toolWolframAlpha': validateWolframAlphaTool,
@@ -605,8 +384,6 @@ export function validateAIToolSubNode(
 
   // Route to appropriate validator based on node type
   switch (normalized) {
-    case 'nodes-langchain.toolHttpRequest':
-      return validateHTTPRequestTool(node);
     case 'nodes-langchain.toolCode':
       return validateCodeTool(node);
     case 'nodes-langchain.toolVectorStore':
@@ -621,8 +398,6 @@ export function validateAIToolSubNode(
       return validateCalculatorTool(node);
     case 'nodes-langchain.toolThink':
       return validateThinkTool(node);
-    case 'nodes-langchain.toolSerpApi':
-      return validateSerpApiTool(node);
     case 'nodes-langchain.toolWikipedia':
       return validateWikipediaTool(node);
     case 'nodes-langchain.toolSearXng':
